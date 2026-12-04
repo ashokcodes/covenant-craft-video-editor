@@ -44,7 +44,8 @@ const encode = (codec, extra) =>
       '-g', '90', '-b:v', '8M', '-c:a', 'aac', '-ac', '2', clip],
     { stdio: 'inherit' },
   ).status === 0
-if (!encode('h264_nvenc', ['-bf', '3']) && !encode('h264_mf', [])) throw new Error('Could not create the test clip')
+// The last two are for Linux.
+if (!encode('h264_nvenc', ['-bf', '3']) && !encode('h264_mf', []) && !encode('libx264', ['-bf', '3']) && !encode('libopenh264', [])) throw new Error('Could not create the test clip')
 
 const electron = createRequire(import.meta.url)('electron')
 const env = { ...process.env, VE_SELFTEST: clip, VE_SELFTEST_OUT: outDir }

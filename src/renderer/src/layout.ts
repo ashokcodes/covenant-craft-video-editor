@@ -2,6 +2,7 @@ import type { DockviewApi } from 'dockview-react'
 
 export const PANELS = {
   media: 'Media Bin',
+  scopes: 'Scopes',
   preview: 'Preview Monitor',
   inspector: 'Inspector',
   assistant: 'AI Assistant',
@@ -12,7 +13,7 @@ export type PanelId = keyof typeof PANELS
 
 export const PANEL_IDS = Object.keys(PANELS) as PanelId[]
 
-const STORAGE_KEY = 'layout.v2'
+const STORAGE_KEY = 'layout.v3'
 const SIDE_WIDTH = 260
 const RIGHT_WIDTH = 320
 const TIMELINE_HEIGHT = 280
@@ -32,6 +33,11 @@ function placement(api: DockviewApi, id: PanelId): Placement {
   if (id === 'media') {
     return { position: has('preview') ? { referencePanel: 'preview', direction: 'left' } : { direction: 'left' }, initialWidth: SIDE_WIDTH }
   }
+  if (id === 'scopes') {
+    // Beside the media bin as a tab, so that it can be watched while grading in the inspector.
+    if (has('media')) return { position: { referencePanel: 'media', direction: 'within' } }
+    return { position: has('preview') ? { referencePanel: 'preview', direction: 'left' } : { direction: 'left' }, initialWidth: RIGHT_WIDTH }
+  }
   if (id === 'inspector' || id === 'assistant') {
     // The two share a place, as tabs.
     const partner = id === 'inspector' ? 'assistant' : 'inspector'
@@ -50,7 +56,8 @@ export function addPanel(api: DockviewApi, id: PanelId): void {
 export function buildDefaultLayout(api: DockviewApi): void {
   api.clear()
   // The timeline is added before the side panels so that it spans the full width.
-  for (const id of ['preview', 'timeline', 'media', 'inspector', 'assistant'] as const) addPanel(api, id)
+  for (const id of ['preview', 'timeline', 'media', 'scopes', 'inspector', 'assistant'] as const) addPanel(api, id)
+  api.getPanel('media')?.api.setActive()
   api.getPanel('inspector')?.api.setActive()
 }
 

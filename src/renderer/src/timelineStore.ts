@@ -48,6 +48,8 @@ interface TimelineState {
   append: (item: MediaItem) => void
   /** Previews a change to how clips look or sound, without recording it yet. */
   adjust: (ids: string[], change: Partial<ClipProps>) => void
+  /** Previews any other change, such as to curves or masks, without recording it yet. */
+  rework: (change: (sequence: Sequence) => Sequence) => void
   /** Previews a change to a title's words or style. */
   retitle: (id: string, change: Partial<Title>) => void
   /** Adds a title at the playhead. */
@@ -122,6 +124,14 @@ export const useTimeline = create<TimelineState>()((set, get) => {
     adjust(ids, change) {
       const base = get().draft ?? get().history.present
       const next = setProps(base, ids, change)
+      if (next === base) return
+      set({ draft: next })
+      useEditor.getState().showSequence()
+    },
+
+    rework(change) {
+      const base = get().draft ?? get().history.present
+      const next = change(base)
       if (next === base) return
       set({ draft: next })
       useEditor.getState().showSequence()

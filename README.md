@@ -11,7 +11,10 @@
 - Import video, audio and images; other formats are converted with FFmpeg
 - Timeline with move, trim, split, ripple delete, snapping, zoom, undo and redo
 - Playback with frame stepping and J/K/L
-- Position, scale, opacity, volume and colour adjustments; fades, cross dissolves and text titles
+- Position, scale, opacity and volume; fades, cross dissolves and text titles
+- Colour grading with exposure, white balance, tone controls, colour wheels, curves, masks and `.cube` lookup tables, plus film grain
+- Waveform, RGB parade, vectorscope and histogram
+- Background blur that keeps people sharp, worked out on this computer
 - Save projects, recover unsaved work, and export MP4 (H.264 + AAC) at up to 4K
 - An AI assistant that edits the timeline from plain-language requests, with a choice of AI, model and effort
 
@@ -37,6 +40,8 @@ npm run dev
 ## AI assistant
 
 The assistant drives AI tools you have installed and signed in to: [Claude Code](https://claude.com/claude-code) or [OpenCode](https://opencode.ai). It can only use the editor's own editing tools. Your request, file names, timeline details and any frames it looks at are sent to the service you pick; media files are not uploaded.
+
+On Linux, put FFmpeg on your `PATH`: it converts unsupported files and encodes the sound of exports.
 
 ## Status
 

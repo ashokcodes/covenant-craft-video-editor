@@ -5,9 +5,10 @@ import { Assistant } from './panels/Assistant'
 import { Inspector } from './panels/Inspector'
 import { MediaBin } from './panels/MediaBin'
 import { Preview } from './panels/Preview'
+import { Scopes } from './panels/Scopes'
 import { Timeline } from './panels/Timeline'
 
-const components = { media: MediaBin, preview: Preview, inspector: Inspector, assistant: Assistant, timeline: Timeline }
+const components = { media: MediaBin, scopes: Scopes, preview: Preview, inspector: Inspector, assistant: Assistant, timeline: Timeline }
 
 interface Props {
   onReady: (api: DockviewApi) => void

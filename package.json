@@ -16,6 +16,7 @@
     "selftest": "npm run build && node scripts/selftest.mjs"
   },
   "dependencies": {
+    "@mediapipe/tasks-vision": "0.10.21",
     "dockview-react": "^8.11.1",
     "mediabunny": "^1.66.5",
     "react": "^19.3.1",

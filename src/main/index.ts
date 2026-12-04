@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { setUpAssistant } from './ai'
 import { dropOwnAutosave, setUpAutosave } from './autosave'
 import { registerMediaScheme, setUpConversion } from './convert'
-import { setUpExport } from './exportFile'
+import { encodeAac, setUpExport } from './exportFile'
 import { confirmDiscard, setUpProjects } from './project'
 
 const selfTestFile = process.env.VE_SELFTEST
@@ -16,6 +16,13 @@ if (selfTestFile) app.setPath('userData', join(selfTestOutput, 'profile'))
 // The menu bar is drawn by the app itself so that it matches the dark theme.
 Menu.setApplicationMenu(null)
 registerMediaScheme()
+// Chromium leaves WebGPU off on Linux. Grading, lookup tables and grain need it.
+if (process.platform === 'linux') {
+  app.commandLine.appendSwitch('enable-unsafe-webgpu')
+  // These three go together: plain Vulkan loses the device while allocating memory.
+  app.commandLine.appendSwitch('enable-features', 'Vulkan,VulkanFromANGLE,DefaultANGLEVulkan')
+  app.commandLine.appendSwitch('use-angle', 'vulkan')
+}
 nativeTheme.themeSource = 'dark'
 
 function createWindow(): void {
@@ -80,7 +87,12 @@ ipcMain.handle('selftest:done', async (event, report: unknown, exported: ArrayBu
   if (!selfTestFile) return
   await mkdir(selfTestOutput, { recursive: true })
   await writeFile(join(selfTestOutput, 'report.json'), JSON.stringify(report, null, 2))
-  if (exported) await writeFile(join(selfTestOutput, 'export.mp4'), new Uint8Array(exported))
+  if (exported) {
+    const output = join(selfTestOutput, 'export.mp4')
+    const later = (report as { export?: { encodeAudioLater?: boolean } }).export?.encodeAudioLater
+    await writeFile(later ? `${output}.pcm.mp4` : output, new Uint8Array(exported))
+    if (later) await encodeAac(`${output}.pcm.mp4`, output).catch((error) => console.error(error))
+  }
   const screenshot = await event.sender.capturePage()
   await writeFile(join(selfTestOutput, 'window.png'), screenshot.toPNG())
   app.quit()

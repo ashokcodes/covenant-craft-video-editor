@@ -461,6 +461,14 @@ input[type='range'] {
   padding: 2px 0;
 }
 
+/* A list or file button must not widen the panel. */
+.inspector fieldset label > select,
+.inspector fieldset label > input[type='file'] {
+  grid-column: 2 / -1;
+  width: 100%;
+  min-width: 0;
+}
+
 .inspector output {
   text-align: right;
   font-variant-numeric: tabular-nums;
@@ -794,4 +802,163 @@ dialog form {
 .fail {
   color: #e5736b;
   padding-right: 8px;
+}
+
+.inspector fieldset .row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 2px 0;
+}
+
+.inspector fieldset label.check {
+  display: flex;
+}
+
+.wheels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: space-between;
+}
+
+.wheel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: 84px;
+}
+
+.wheel .disc {
+  position: relative;
+  width: 76px;
+  height: 76px;
+  border-radius: 50%;
+  background:
+    radial-gradient(closest-side, #777, #7770),
+    conic-gradient(from 90deg, red, magenta, blue, cyan, lime, yellow, red);
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.wheel .disc i {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  margin: -5px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  box-shadow: 0 0 2px #000;
+  pointer-events: none;
+}
+
+.wheel input {
+  width: 100%;
+}
+
+.curve {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  max-height: 240px;
+  margin: 4px 0;
+  overflow: visible;
+  background: #111;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.curve.hueSat {
+  background: linear-gradient(#0000, #111c), linear-gradient(90deg, red, yellow, lime, cyan, blue, magenta, red);
+}
+
+.curve path,
+.curve polyline {
+  fill: none;
+  vector-effect: non-scaling-stroke;
+}
+
+.curve .grid {
+  stroke: #ffffff25;
+}
+
+.curve polyline {
+  stroke: #eee;
+  stroke-width: 1.5;
+}
+
+.curve.red polyline {
+  stroke: #f66;
+}
+
+.curve.green polyline {
+  stroke: #6d6;
+}
+
+.curve.blue polyline {
+  stroke: #79f;
+}
+
+/* A line of no length with round ends is a dot that keeps its shape however the graph is stretched. */
+.curve .point {
+  stroke: #fff;
+  stroke-width: 9;
+  stroke-linecap: round;
+}
+
+.mask-outline {
+  position: absolute;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.mask-outline ellipse,
+.mask-outline rect {
+  fill: none;
+  stroke: #ffd54a;
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+
+.mask-outline circle {
+  fill: #ffd54a;
+  cursor: move;
+  pointer-events: all;
+  touch-action: none;
+}
+
+.scopes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow: hidden;
+}
+
+.scopes select {
+  align-self: flex-start;
+}
+
+.scope {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #0c0c0c;
+}
+
+.scope canvas {
+  width: 100%;
+  height: 100%;
+}
+
+.scope canvas.view-vectorscope {
+  object-fit: contain;
+}
+
+.scopes output {
+  font-size: 11px;
+  color: #aaa;
+  font-variant-numeric: tabular-nums;
 }

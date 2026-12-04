@@ -25,6 +25,8 @@ interface ExportState {
 
 let client: MediaClient | null = null
 let cancelled = false
+/** The export whose sound is being encoded, after the rendering is done. */
+let finishing: number | null = null
 
 export const useExport = create<ExportState>()((set, get) => ({
   open: false,
@@ -71,7 +73,11 @@ export const useExport = create<ExportState>()((set, get) => ({
         (progress) => set({ progress }),
         (data, position) => window.api.writeExport(target.token, data, position),
       )
-      await window.api.endExport(token, true)
+      if (result.encodeAudioLater) {
+        finishing = token
+        set({ progress: 1, message: 'Finishing the sound…' })
+      }
+      await window.api.endExport(token, true, result.encodeAudioLater)
       token = null
       const seconds = (result.elapsedMs / 1000).toFixed(1)
       set({
@@ -85,6 +91,7 @@ export const useExport = create<ExportState>()((set, get) => ({
     } finally {
       client?.dispose()
       client = null
+      finishing = null
       if (token !== null) await window.api.endExport(token, false)
       set({ running: false })
       if (get().message) useEditor.setState({ status: get().message.replace('\n', ' · ') })
@@ -95,5 +102,6 @@ export const useExport = create<ExportState>()((set, get) => ({
     if (!client) return
     cancelled = true
     client.dispose()
+    if (finishing !== null) void window.api.endExport(finishing, false)
   },
 }))

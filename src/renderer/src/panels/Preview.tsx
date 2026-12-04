@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef } from 'react'
 import { formatTime } from '../../../model/time'
 import { useEditor } from '../editorStore'
+import { MaskOutline } from './MaskOutline'
 
 function Screen({ canvas }: { canvas: React.RefObject<HTMLCanvasElement | null> }) {
   const item = useEditor((s) => s.item)
@@ -41,6 +42,7 @@ export function Preview() {
     <div className="panel preview">
       <div className="screen">
         <Screen canvas={canvas} />
+        <MaskOutline canvas={canvas} />
         {(mode === 'sequence' || name) && <span className="showing">{mode === 'sequence' ? 'Timeline' : `Source: ${name}`}</span>}
       </div>
       <input

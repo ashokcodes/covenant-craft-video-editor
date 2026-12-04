@@ -4,6 +4,7 @@ import type { Frame } from '../model/protocol'
 import { type Clip, type Layer, type Sequence, allClips, clipEnd, frameCount, frameTime, layersAt } from '../model/sequence'
 import { type Picture, type Size, compositor } from './compositor'
 import { type OpenedMedia, hasMedia, openMedia } from './mediaPool'
+import { type Matte, matteFor, matteSoon, steady } from './segment'
 import { titlePicture } from './titles'
 
 /** How far ahead of a cut the next decoder is opened. */
@@ -69,6 +70,8 @@ interface Decoded {
   image: Picture['image']
   width: number
   height: number
+  /** When the picture was taken in its source, which tells it apart from others. */
+  time: number
   done: () => void
 }
 
@@ -76,12 +79,12 @@ function decoded(media: OpenedMedia, sample: VideoSample): Decoded {
   const { width, height } = media.video!
   if (sample.rotation === 0) {
     const frame = sample.toVideoFrame()
-    return { image: frame, width: frame.displayWidth, height: frame.displayHeight, done: () => frame.close() }
+    return { image: frame, width: frame.displayWidth, height: frame.displayHeight, time: sample.timestamp, done: () => frame.close() }
   }
   // Turned footage is drawn upright first.
   const canvas = new OffscreenCanvas(width, height)
   sample.draw(canvas.getContext('2d')!, 0, 0, width, height)
-  return { image: canvas, width, height, done: () => {} }
+  return { image: canvas, width, height, time: sample.timestamp, done: () => {} }
 }
 
 const cache = new Map<string, ImageBitmap>()
@@ -111,7 +114,7 @@ async function stillPicture(clip: Clip, media: OpenedMedia, time: number): Promi
   }
   // Copied, so that eviction by a later layer can't close a picture still in use.
   const copy = await createImageBitmap(bitmap)
-  return { image: copy, width: copy.width, height: copy.height, done: () => copy.close() }
+  return { image: copy, width: copy.width, height: copy.height, time: at, done: () => copy.close() }
 }
 
 /** The sequence's own size, or smaller if it is wider than allowed. */
@@ -125,12 +128,32 @@ export async function* sequenceFrames(
   first: number,
   last = frameCount(sequence) - 1,
   size = scaledSize(sequence),
+  /** Whether every frame must be cut out precisely, as for export, even if that is slower than playback. */
+  exact = false,
 ): AsyncGenerator<Frame, void> {
   const render = await compositor()
   // Times at which the set of visible clips can change.
   const cuts = [...new Set(allClips(sequence).flatMap((c) => [c.start, clipEnd(c)]))].sort((a, b) => a - b)
   const readers = new Map<string, Promise<Reader | null>>()
   const still = first === last
+  /** The latest cut-out of each clip. */
+  const mattes = new Map<string, Matte>()
+
+  /** Where the people are in a clip's picture, or nothing if its background isn't blurred. */
+  async function cutOut(clip: Clip, picture: Decoded): Promise<Matte | undefined> {
+    if (clip.title || clip.props.blur <= 0) return undefined
+    const key = `${clip.mediaId}@${Math.round(picture.time * 1e6)}`
+    const previous = mattes.get(clip.id)
+    if (still || exact || !previous) {
+      const found = await matteFor(key, picture.image, picture.width, picture.height)
+      const result = exact ? steady(found, previous, clip.props.blurSmoothing) : found
+      mattes.set(clip.id, result)
+      return result
+    }
+    // While playing, the newest answer is used so that nothing waits.
+    matteSoon(key, picture.image, picture.width, picture.height, (matte) => mattes.set(clip.id, matte))
+    return mattes.get(clip.id)
+  }
 
   const reader = (clip: Clip, time: number) => {
     let existing = readers.get(clip.id)
@@ -146,12 +169,12 @@ export async function* sequenceFrames(
   async function picture({ clip }: Layer, time: number): Promise<Decoded | null> {
     if (clip.title) {
       const image = titlePicture(clip.title, size.width, size.height)
-      return { image, width: image.width, height: image.height, done: () => {} }
+      return { image, width: image.width, height: image.height, time: 0, done: () => {} }
     }
     // Files still being read or converted are left out rather than failing the frame.
     if (!hasMedia(clip.mediaId)) return null
     const media = await openMedia(clip.mediaId)
-    if (media.image) return { image: media.image, width: media.image.width, height: media.image.height, done: () => {} }
+    if (media.image) return { image: media.image, width: media.image.width, height: media.image.height, time: 0, done: () => {} }
     if (!media.video) return null
     if (still) return stillPicture(clip, media, time)
     const sample = await (await reader(clip, time))?.at(sourceTime(media.video.start, clip, time))
@@ -171,7 +194,9 @@ export async function* sequenceFrames(
           if (!result) continue
           held.push(result)
           const { image, width, height } = result
-          pictures.push({ image, width, height, props: layer.clip.props, alpha: layer.alpha, blend: layer.blend })
+          const lut = sequence.luts?.find((l) => l.id === layer.clip.lutId)
+          const matte = await cutOut(layer.clip, result)
+          pictures.push({ image, width, height, matte, props: layer.clip.props, curves: layer.clip.curves, masks: layer.clip.masks, lut, seed: index, alpha: layer.alpha, blend: layer.blend })
         }
         bitmap = render(size, pictures)
       } finally {

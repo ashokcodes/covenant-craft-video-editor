@@ -38,7 +38,7 @@ const api = {
   writeExport: (token: number, data: Uint8Array, position: number): Promise<void> =>
     ipcRenderer.invoke('export:write', token, data, position),
   /** Keeps the finished file, or throws away a failed one. */
-  endExport: (token: number, keep: boolean): Promise<void> => ipcRenderer.invoke('export:end', token, keep),
+  endExport: (token: number, keep: boolean, encodeAudio = false): Promise<void> => ipcRenderer.invoke('export:end', token, keep, encodeAudio),
   /** The AI tools found on this computer, with their models. */
   aiHarnesses: (): Promise<HarnessInfo[]> => ipcRenderer.invoke('ai:harnesses'),
   aiRun: (request: AiRequest): Promise<AiOutcome> => ipcRenderer.invoke('ai:run', request),

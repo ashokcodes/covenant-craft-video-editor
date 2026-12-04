@@ -1,4 +1,6 @@
 /** The project file: the timeline, and where the files it uses live on disk. */
+import { CURVE_CHANNELS, type Curves, MAX_MASKS, type Mask, cleanCurve, makeMask } from './grade'
+import { type Lut, MAX_LUT_SIZE, lutDataLength } from './lut'
 import { type Clip, DEFAULT_PROPS, type Sequence, type Track } from './sequence'
 
 export interface ProjectMedia {
@@ -42,7 +44,33 @@ function checkClip(clip: Clip): Clip {
     if (Number.isFinite(clip.props?.[key])) props[key] = clip.props[key]
   }
   if (clip.title) expect(isText(clip.title.text) && isText(clip.title.color) && isCount(clip.title.size))
-  return { ...clip, props, linkId: clip.linkId ?? null, sourceDuration: clip.sourceDuration ?? null }
+  expect(clip.lutId === undefined || isText(clip.lutId))
+  let curves: Curves | undefined
+  if (clip.curves !== undefined) {
+    expect(clip.curves && typeof clip.curves === 'object')
+    for (const channel of CURVE_CHANNELS) {
+      const points = clip.curves[channel]
+      if (points === undefined) continue
+      expect(Array.isArray(points))
+      const clean = cleanCurve(channel, points)
+      if (clean) curves = { ...curves, [channel]: clean }
+    }
+  }
+  let masks: Mask[] | undefined
+  if (clip.masks !== undefined) {
+    expect(Array.isArray(clip.masks) && clip.masks.length <= MAX_MASKS && clip.masks.every((m) => m && typeof m === 'object'))
+    masks = clip.masks.map((m) => makeMask(m))
+  }
+  return { ...clip, ...(curves && { curves }), ...(masks && { masks }), props, linkId: clip.linkId ?? null, sourceDuration: clip.sourceDuration ?? null }
+}
+
+function checkLut(lut: Lut): Lut {
+  expect(lut && isText(lut.id) && isText(lut.name) && isText(lut.data))
+  expect(Number.isInteger(lut.size) && lut.size >= 2 && lut.size <= MAX_LUT_SIZE && lut.data.length === lutDataLength(lut.size))
+  expect(/^[A-Za-z0-9+/]*={0,2}$/.test(lut.data))
+  const range = (v: unknown) => Array.isArray(v) && v.length === 3 && v.every(Number.isFinite)
+  expect(range(lut.domainMin) && range(lut.domainMax) && lut.domainMin.every((low, i) => lut.domainMax[i] > low))
+  return lut
 }
 
 export function parseProject(text: string): Project {
@@ -64,5 +92,7 @@ export function parseProject(text: string): Project {
     return { ...track, clips: track.clips.map(checkClip).sort((a, b) => a.start - b.start) }
   })
   expect(tracks.some((t) => t.kind === 'video') && tracks.some((t) => t.kind === 'audio'))
-  return { version: 1, sequence: { ...sequence, tracks }, media }
+  expect(sequence.luts === undefined || Array.isArray(sequence.luts))
+  const luts = sequence.luts?.map(checkLut)
+  return { version: 1, sequence: { ...sequence, tracks, ...(luts && { luts }) }, media }
 }

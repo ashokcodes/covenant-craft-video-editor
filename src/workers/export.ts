@@ -5,6 +5,7 @@ import {
   Mp4OutputFormat,
   Output,
   QUALITY_HIGH,
+  QUALITY_VERY_HIGH,
   StreamTarget,
   VideoSample,
   VideoSampleSource,
@@ -12,7 +13,7 @@ import {
   canEncodeVideo,
 } from 'mediabunny'
 import type { ExportResult } from '../model/protocol'
-import { type Sequence, audioSpans, frameCount } from '../model/sequence'
+import { type Sequence, allClips, audioSpans, frameCount } from '../model/sequence'
 import { hasMedia } from './mediaPool'
 import { mixAudio } from './mixer'
 import { sequenceFrames } from './sequenceVideo'
@@ -35,7 +36,8 @@ export async function exportSequence(
     throw new Error(`This PC can't encode H.264 at ${width}x${height}`)
   }
   const hasAudio = audioSpans(sequence).some((s) => hasMedia(s.clip.mediaId))
-  if (hasAudio && !(await canEncodeAudio('aac'))) throw new Error("This PC can't encode AAC sound")
+  // Electron on Linux has no AAC encoder. The sound is then written uncompressed, and FFmpeg encodes it afterwards.
+  const encodeAudioLater = hasAudio && !(await canEncodeAudio('aac'))
 
   let bytes = 0
   const target = new StreamTarget(
@@ -51,17 +53,18 @@ export async function exportSequence(
   const output = new Output({ format: new Mp4OutputFormat({ fastStart: false }), target })
   const videoSource = new VideoSampleSource({
     codec: 'avc',
-    bitrate: QUALITY_HIGH,
+    // Grain is fine detail that changes every frame, which a lower rate would smear.
+    bitrate: allClips(sequence).some((c) => c.props.grain > 0) ? QUALITY_VERY_HIGH : QUALITY_HIGH,
     hardwareAcceleration: hardware ? 'prefer-hardware' : 'no-preference',
   })
   output.addVideoTrack(videoSource)
-  const audioSource = hasAudio ? new AudioSampleSource({ codec: 'aac', bitrate: AUDIO_BITRATE }) : null
+  const audioSource = hasAudio ? new AudioSampleSource(encodeAudioLater ? { codec: 'pcm-s16' } : { codec: 'aac', bitrate: AUDIO_BITRATE }) : null
   if (audioSource) output.addAudioTrack(audioSource)
 
   let videoFrames = 0
   const writeVideo = async () => {
     const size = { width, height, scale: Math.min(width / sequence.width, height / sequence.height) }
-    for await (const frame of sequenceFrames(sequence, 0, total - 1, size)) {
+    for await (const frame of sequenceFrames(sequence, 0, total - 1, size, true)) {
       const sample = new VideoSample(frame.bitmap, { timestamp: frame.index / sequence.fps, duration: 1 / sequence.fps })
       try {
         await videoSource.add(sample)
@@ -101,5 +104,5 @@ export async function exportSequence(
     throw error
   }
 
-  return { bytes, videoFrames, hasAudio, hardware, elapsedMs: Math.round(performance.now() - startedAt) }
+  return { bytes, videoFrames, hasAudio, encodeAudioLater, hardware, elapsedMs: Math.round(performance.now() - startedAt) }
 }

@@ -1,4 +1,6 @@
 /** Self-test of layering, colour, fades, dissolves and mixing, using flat colours and the beeps. */
+import { type Mask, makeMask } from '../../model/grade'
+import { parseCube } from '../../model/lut'
 import { type Clip, type ClipProps, DEFAULT_PROPS, type Sequence, emptySequence } from '../../model/sequence'
 import type { MediaClient } from './mediaClient'
 
@@ -57,6 +59,42 @@ export async function testCompositing(client: MediaClient, file: Blob) {
   await look('grey', build({ V1: [clip('red', 0, S, { saturation: 0 })] }), 0, [[320, 180, [43, 43, 43]]])
   await look('brighter', build({ V1: [clip('red', 0, S, { brightness: 0.2 })] }), 0, [[320, 180, [251, 51, 51]]])
   await look('flat contrast', build({ V1: [clip('red', 0, S, { contrast: 0 })] }), 0, [[320, 180, [128, 128, 128]]])
+  const graded = (props: Partial<ClipProps>) => build({ V1: [clip('red', 0, S, props)] })
+  await look('a stop darker', graded({ exposure: -1 }), 0, [[320, 180, [146, 0, 0]]])
+  await look('lifted black', graded({ blacks: 1 }), 0, [[320, 180, [225, 25, 25]]])
+  // A table that swaps red and blue.
+  const rows = [0, 1].flatMap((b) => [0, 1].flatMap((g) => [0, 1].map((r) => `${b} ${g} ${r}`)))
+  const swap = parseCube(`LUT_3D_SIZE 2\n${rows.join('\n')}`, 'swap')
+  const swapped = (lutAmount: number) => ({ ...build({ V1: [{ ...clip('red', 0, S, { lutAmount }), lutId: swap.id }] }), luts: [swap] })
+  await look('lookup table', swapped(1), 0, [[320, 180, blue]])
+  await look('half a lookup table', swapped(0.5), 0, [[320, 180, half]])
+
+  await look('gain down', graded({ gainLevel: -0.5 }), 0, [[320, 180, [150, 0, 0]]])
+  await look('lift up', graded({ liftLevel: 0.5 }), 0, [[320, 180, [205, 25, 25]]])
+  const shaped = (extra: Partial<Clip>) => build({ V1: [{ ...clip('red', 0, S), ...extra }] })
+  await look('inverting curve', shaped({ curves: { master: [[0, 1], [1, 0]] } }), 0, [[320, 180, [55, 255, 255]]])
+  await look('hue curve', shaped({ curves: { hueSat: [[0, 0]] } }), 0, [[320, 180, [43, 43, 43]]])
+  const dim = (change: Partial<Mask>) => shaped({ masks: [makeMask({ exposure: -1, feather: 0, ...change })] })
+  await look('mask', dim({}), 0, [[320, 180, [146, 0, 0]], [20, 20, red]])
+  await look('inverted mask', dim({ invert: true }), 0, [[320, 180, red], [20, 20, [146, 0, 0]]])
+  await look('turned mask', dim({ shape: 'rectangle', width: 0.5, height: 0.1, rotation: 90 }), 0, [[320, 60, [146, 0, 0]], [440, 180, red]])
+
+  /** Red values along a line of one frame. */
+  async function line(sequence: Sequence, index: number): Promise<number[]> {
+    await client.call('setSequence', { sequence, media })
+    const { bitmap } = await client.call('sequenceFrame', { index })
+    const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')!
+    context.drawImage(bitmap, 0, 0)
+    bitmap.close()
+    return [...context.getImageData(0, 180, 640, 1).data].filter((_, i) => i % 4 === 0)
+  }
+  const grainy = graded({ grain: 0.5 })
+  const [first, again, later] = [await line(grainy, 0), await line(grainy, 0), await line(grainy, 5)]
+  const mean = first.reduce((a, b) => a + b) / first.length
+  const spread = Math.sqrt(first.reduce((a, b) => a + (b - mean) ** 2, 0) / first.length)
+  if (spread < 3 || spread > 40 || Math.abs(mean - 200) > 6) failures.push(`grain: mean ${mean.toFixed(1)}, spread ${spread.toFixed(1)}`)
+  if (first.some((v, i) => v !== again[i])) failures.push('grain differs when the same frame is drawn again')
+  if (first.filter((v, i) => v !== later[i]).length < 320) failures.push('grain does not move between frames')
   const dissolve = build({ V1: [clip('red', 0, 2 * S), clip('blue', 2 * S, 2 * S, { dissolve: S })] })
   await look('dissolve', dissolve, 2.5 * S, [[320, 180, half]])
   await look('after dissolve', dissolve, 3.5 * S, [[320, 180, blue]])

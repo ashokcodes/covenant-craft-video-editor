@@ -8,7 +8,7 @@ An AI assistant that edits the timeline was added the same day (see "AI assistan
 
 How it fits together: timeline frames are composited on the GPU in `src/workers/compositor.ts`, sound is mixed to 48 kHz stereo in `src/workers/mixer.ts`, and export uses both, so it matches the preview. Playback schedules Web Audio buffer sources against the `AudioContext` clock.
 
-Known limits: the installer is unsigned (Windows SmartScreen will warn); titles are centred text moved with the position sliders, in one font; a cross dissolve holds the outgoing clip's last frame if its file has nothing left to play; converted copies of unsupported files are remade each time a project is opened.
+Known limits: grading works in 8 bits; masks are ellipses and rectangles that don't follow movement, and interlaced video is only deinterlaced when a file needs converting anyway; there is no colour qualifier; background blur finds people with a small model, so edges are imperfect, other objects need a keep-sharp mask, and playback uses slightly late cut-outs; and without a GPU only brightness, contrast and saturation show; on Linux, Electron can't encode AAC, so exporting sound needs FFmpeg on the PATH; the installer is unsigned (Windows SmartScreen will warn); titles are centred text moved with the position sliders, in one font; a cross dissolve holds the outgoing clip's last frame if its file has nothing left to play; converted copies of unsupported files are kept in the app's data folder until unused for 30 days, and take up as much room as the original or more.
 
 ## Commands
 

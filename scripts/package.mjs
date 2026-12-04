@@ -49,7 +49,13 @@ await build({
     directories: { output: 'dist' },
     // The page is bundled by Vite, so no packages are needed at run time.
     files: ['out/**', 'package.json', '!node_modules/**'],
-    extraResources: [{ from: bundle, to: 'ffmpeg' }],
+    extraResources: [
+      { from: bundle, to: 'ffmpeg' },
+      // Background blur: the model, and the runtime that runs it.
+      { from: 'resources/segmentation', to: 'segmentation' },
+      { from: 'node_modules/@mediapipe/tasks-vision', to: 'segmentation', filter: ['vision_bundle.cjs'] },
+      { from: 'node_modules/@mediapipe/tasks-vision/wasm', to: 'segmentation', filter: ['vision_wasm_internal.*'] },
+    ],
     nsis: { oneClick: false, perMachine: false, allowToChangeInstallationDirectory: true },
   },
 })

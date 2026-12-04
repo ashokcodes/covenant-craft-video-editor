@@ -1,6 +1,7 @@
 /** Carries out a tool call from the assistant against what is open in the editor. */
 import type { ToolContent, ToolReply } from '../../model/assistant'
 import { type BinFile, type EditState, runEdit } from '../../model/assistantEdits'
+import { type Region, measure } from '../../model/scopes'
 import {
   DEFAULT_PROPS,
   type Sequence,
@@ -44,12 +45,31 @@ function current(): EditState {
   return { sequence: history.present, media: binFiles(), playheadUs, selection }
 }
 
-async function picture(sequence: Sequence, seconds: number): Promise<ToolContent[]> {
+/** Renders one frame of a timeline. The caller closes the bitmap. */
+async function render(sequence: Sequence, seconds: number) {
   if (sequenceEnd(sequence) === 0) throw new Error('There is nothing to look at: the timeline is empty')
   viewer ??= new MediaClient()
   await viewer.call('setSequence', { sequence, media: sequenceMedia(useLibrary.getState().items) })
   const index = Math.max(0, Math.min(frameCount(sequence) - 1, frameIndex(sequence, seconds * 1e6)))
   const { bitmap } = await viewer.call('sequenceFrame', { index })
+  return { bitmap, time: (index / sequence.fps).toFixed(3) }
+}
+
+async function analyze(sequence: Sequence, args: Record<string, unknown>): Promise<string> {
+  const region = args.region
+  if (region !== undefined && region !== null && !(Array.isArray(region) && region.length === 4 && region.every(Number.isFinite))) {
+    throw new Error('region must be [left, top, width, height] as fractions')
+  }
+  const { bitmap, time } = await render(sequence, numberOr(args.at, 0))
+  const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d', { willReadFrequently: true })!
+  context.drawImage(bitmap, 0, 0)
+  bitmap.close()
+  const { data, width, height } = context.getImageData(0, 0, context.canvas.width, context.canvas.height)
+  return JSON.stringify({ at: +time, ...measure(data, width, height, (region as Region | null) ?? undefined) })
+}
+
+async function picture(sequence: Sequence, seconds: number): Promise<ToolContent[]> {
+  const { bitmap, time } = await render(sequence, seconds)
   const scale = Math.min(1, PICTURE_WIDTH / bitmap.width)
   const canvas = new OffscreenCanvas(Math.round(bitmap.width * scale), Math.round(bitmap.height * scale))
   canvas.getContext('2d')!.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
@@ -58,7 +78,7 @@ async function picture(sequence: Sequence, seconds: number): Promise<ToolContent
   let binary = ''
   for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
   return [
-    { type: 'text', text: `Frame at ${(index / sequence.fps).toFixed(3)} s` },
+    { type: 'text', text: `Frame at ${time} s` },
     { type: 'image', data: btoa(binary), mimeType: 'image/jpeg' },
   ]
 }
@@ -112,6 +132,10 @@ export function summarize(name: string, args: Record<string, unknown>): string {
     delete_clips: `Deleted${count}`,
     cut_ranges: `Cut ${Array.isArray(args.ranges) ? args.ranges.length : ''} range(s)`,
     set_properties: `Adjusted${count}`,
+    copy_grade: `Copied a look to${count}`,
+    set_curve: `Set a curve on${count}`,
+    set_mask: `Changed a mask on${count}`,
+    analyze_frame: `Measured the frame${at}`,
     add_title: `Added the title “${String(args.text ?? '').slice(0, 40)}”${at}`,
     edit_title: 'Changed a title',
     add_track: `Added a ${String(args.kind)} track`,
@@ -135,6 +159,7 @@ export async function runTool(name: string, args: Record<string, unknown>): Prom
     for (const track of alone.tracks) track.clips = track.clips.map((c) => ({ ...c, props: { ...DEFAULT_PROPS } }))
     return { content: await picture(alone, numberOr(args.at, 0)) }
   }
+  if (name === 'analyze_frame') return text(await analyze(current().sequence, args))
   if (name === 'find_quiet') return text(await findQuiet(args))
 
   const result = runEdit(current(), name, args)

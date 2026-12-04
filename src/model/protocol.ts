@@ -43,6 +43,8 @@ export interface ExportResult {
   bytes: number
   videoFrames: number
   hasAudio: boolean
+  /** The sound is uncompressed, and still has to be encoded as AAC. */
+  encodeAudioLater: boolean
   /** Whether a hardware encoder was asked for and is available. */
   hardware: boolean
   elapsedMs: number

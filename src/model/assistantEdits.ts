@@ -16,16 +16,22 @@ import {
   allClips,
   appendTime,
   clipEnd,
+  copyGrade,
+  setCurve,
+  setMasks,
   deleteClips,
   moveClips,
   rippleDelete,
   sequenceEnd,
+  setLut,
   setProps,
   setTitle,
   snapToFrame,
   splitAt,
   trimClip,
 } from './sequence'
+import type { Lut } from './lut'
+import { CURVE_CHANNELS, type CurveChannel, MAX_MASKS, type Mask, type Point, makeMask } from './grade'
 
 export interface BinFile extends SourceMedia {
   name: string
@@ -97,6 +103,13 @@ function clipIds(sequence: Sequence, args: Args, key = 'clip_ids'): string[] {
   return value.map((id) => find(sequence, String(id)).clip.id)
 }
 
+/** Clips that have a picture. Sound linked to them is passed over. */
+function videoIds(sequence: Sequence, args: Args): string[] {
+  const chosen = clipIds(sequence, args).filter((id) => find(sequence, id).track.kind === 'video')
+  if (chosen.length === 0) throw new Error('Give the ids of video clips')
+  return chosen
+}
+
 function file(media: BinFile[], id: string): BinFile {
   const found = media.find((m) => m.id === id)
   if (!found) throw new Error(`There is no ready media file ${id}. Call get_timeline for the list.`)
@@ -109,19 +122,28 @@ function trackNamed(sequence: Sequence, name: string): Track {
   return found
 }
 
+function lutNamed(sequence: Sequence, name: string): Lut {
+  const luts = sequence.luts ?? []
+  const found = luts.find((l) => l.id === name) ?? luts.find((l) => l.name.toLowerCase() === name.toLowerCase())
+  if (found) return found
+  throw new Error(
+    luts.length ? `There is no lookup table ${name}. Tables: ${luts.map((l) => l.name).join(', ')}` : 'No lookup tables have been imported. The user can import a .cube file in the Inspector.',
+  )
+}
+
 function color(value: string | undefined): string | undefined {
   if (value === undefined) return undefined
   if (!/^#[0-9a-f]{6}$/i.test(value)) throw new Error('color must look like #ff8800')
   return value.toLowerCase()
 }
 
-function describeClip(clip: Clip, media: BinFile[]) {
+function describeClip(clip: Clip, media: BinFile[], luts: Lut[] = []) {
   const changed = Object.fromEntries(
     (Object.keys(DEFAULT_PROPS) as (keyof ClipProps)[])
       .filter((key) => clip.props[key] !== DEFAULT_PROPS[key])
       .map((key) => {
         const isTime = key === 'fadeIn' || key === 'fadeOut' || key === 'dissolve'
-        const name = key === 'fadeIn' ? 'fade_in' : key === 'fadeOut' ? 'fade_out' : key
+        const name = key.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`)
         return [name, isTime ? seconds(clip.props[key]) : clip.props[key]]
       }),
   )
@@ -132,6 +154,9 @@ function describeClip(clip: Clip, media: BinFile[]) {
     end: seconds(clipEnd(clip)),
     ...(clip.sourceDuration !== null && { source_start: seconds(clip.offset) }),
     ...(clip.linkId && { link: clip.linkId }),
+    ...(clip.curves && { curves: clip.curves }),
+    ...(clip.masks && { masks: clip.masks.map((m, i) => ({ mask: i + 1, ...m })) }),
+    ...(clip.lutId && { lut: luts.find((l) => l.id === clip.lutId)?.name }),
     ...(Object.keys(changed).length && { settings: changed }),
   }
 }
@@ -145,7 +170,8 @@ export function describeTimeline({ sequence, media, playheadUs, selection }: Edi
     playhead: seconds(playheadUs),
     selected_clip_ids: selection,
     track_order: 'video tracks listed top first; a higher track covers a lower one',
-    tracks: sequence.tracks.map((t) => ({ name: t.name, kind: t.kind, clips: t.clips.map((c) => describeClip(c, media)) })),
+    tracks: sequence.tracks.map((t) => ({ name: t.name, kind: t.kind, clips: t.clips.map((c) => describeClip(c, media, sequence.luts)) })),
+    lookup_tables: (sequence.luts ?? []).map(({ id, name }) => ({ id, name })),
     media_bin: media.map((m) => ({
       id: m.id,
       name: m.name,
@@ -195,6 +221,32 @@ const PROPERTY_NAMES: Record<string, keyof ClipProps> = {
   brightness: 'brightness',
   contrast: 'contrast',
   saturation: 'saturation',
+  exposure: 'exposure',
+  temperature: 'temperature',
+  tint: 'tint',
+  highlights: 'highlights',
+  shadows: 'shadows',
+  whites: 'whites',
+  blacks: 'blacks',
+  lift_hue: 'liftHue',
+  lift_amount: 'liftAmount',
+  lift_level: 'liftLevel',
+  gamma_hue: 'gammaHue',
+  gamma_amount: 'gammaAmount',
+  gamma_level: 'gammaLevel',
+  gain_hue: 'gainHue',
+  gain_amount: 'gainAmount',
+  gain_level: 'gainLevel',
+  lut_amount: 'lutAmount',
+  blur: 'blur',
+  blur_softness: 'blurSoftness',
+  blur_shift: 'blurShift',
+  blur_bloom: 'blurBloom',
+  blur_smoothing: 'blurSmoothing',
+  grain: 'grain',
+  grain_size: 'grainSize',
+  grain_roughness: 'grainRoughness',
+  grain_color: 'grainColor',
   fade_in: 'fadeIn',
   fade_out: 'fadeOut',
   dissolve: 'dissolve',
@@ -277,10 +329,47 @@ export function runEdit(state: EditState, name: string, args: Args): EditResult 
         if (value === undefined) continue
         change[key] = key === 'fadeIn' || key === 'fadeOut' || key === 'dissolve' ? micros(value) : value
       }
-      if (Object.keys(change).length === 0) throw new Error('Give at least one setting to change')
-      const next = setProps(sequence, chosen, change)
+      const table = optionalText(args, 'lut')
+      if (Object.keys(change).length === 0 && table === undefined) throw new Error('Give at least one setting to change')
+      let next = setProps(sequence, chosen, change)
+      if (table !== undefined) next = setLut(next, chosen, table === 'none' ? undefined : lutNamed(next, table).id)
       if (next === sequence) return changedOr(sequence, next, '')
-      return { sequence: next, reply: `Now ${JSON.stringify(chosen.map((id) => describeClip(find(next, id).clip, media)))}` }
+      return { sequence: next, reply: `Now ${JSON.stringify(chosen.map((id) => describeClip(find(next, id).clip, media, next.luts)))}` }
+    }
+
+    case 'set_curve': {
+      const chosen = videoIds(sequence, args)
+      const channel = requiredText(args, 'channel') as CurveChannel
+      if (!CURVE_CHANNELS.includes(channel)) throw new Error(`channel must be one of ${CURVE_CHANNELS.join(', ')}`)
+      if (!Array.isArray(args.points)) throw new Error('points must be a list of [x, y] pairs')
+      return changedOr(sequence, setCurve(sequence, chosen, channel, args.points as Point[]), 'Set the curve.')
+    }
+
+    case 'set_mask': {
+      const chosen = videoIds(sequence, args)
+      const number = optionalNumber(args, 'mask')
+      let next = sequence
+      for (const id of chosen) {
+        const masks = [...(find(next, id).clip.masks ?? [])]
+        if (number !== undefined && !masks[number - 1]) throw new Error(`Clip ${id} has no mask ${number}`)
+        if (args.remove === true) {
+          if (number === undefined) throw new Error('Say which mask to remove')
+          masks.splice(number - 1, 1)
+        } else {
+          if (number === undefined && masks.length >= MAX_MASKS) throw new Error(`A clip can have at most ${MAX_MASKS} masks`)
+          const index = number === undefined ? masks.length : number - 1
+          const change = { ...args, sharp: args.keep_sharp } as Partial<Mask>
+          masks[index] = makeMask(change, masks[index])
+        }
+        next = setMasks(next, [id], masks)
+      }
+      if (next === sequence) return changedOr(sequence, next, '')
+      return { sequence: next, reply: `Now ${JSON.stringify(chosen.map((id) => describeClip(find(next, id).clip, media, next.luts)))}` }
+    }
+
+    case 'copy_grade': {
+      const from = find(sequence, requiredText(args, 'from_clip_id')).clip.id
+      return changedOr(sequence, copyGrade(sequence, from, clipIds(sequence, args)), 'Copied the look.')
     }
 
     case 'add_title': {

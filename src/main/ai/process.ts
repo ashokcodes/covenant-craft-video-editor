@@ -3,10 +3,15 @@ import { execFile, spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 
-/** The first of the given places, or folder on PATH, holding the program. */
+/**
+ * The first of the given places, or folder on PATH, holding the program. Names are given
+ * as on Windows; elsewhere the program has no .exe ending.
+ */
 export function findProgram(name: string, places: string[] = []): string | null {
   const onPath = (process.env.PATH ?? '').split(delimiter).filter(Boolean).map((dir) => join(dir, name))
-  return [...places, ...onPath].find((path) => existsSync(path)) ?? null
+  const paths = [...places, ...onPath]
+  const native = process.platform === 'win32' ? paths : paths.map((path) => path.replace(/\.exe$/, ''))
+  return native.find((path) => existsSync(path)) ?? null
 }
 
 export function environment(extra: Record<string, string> = {}): NodeJS.ProcessEnv {

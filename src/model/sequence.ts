@@ -2,6 +2,8 @@
  * The timeline. Everything here is a pure function over immutable data, with times in integer
  * microseconds, so every edit can be undone by keeping the previous value.
  */
+import { type CurveChannel, type Curves, MAX_MASKS, type Mask, type Point, cleanCurve } from './grade'
+import type { Lut } from './lut'
 import type { MediaKind } from './media'
 import { MICROS_PER_SECOND } from './time'
 
@@ -21,6 +23,46 @@ export interface ClipProps {
   /** 0 to 2, with 1 unchanged, as is saturation. */
   contrast: number
   saturation: number
+  /** In stops, with 0 unchanged. */
+  exposure: number
+  /** -1 to 1: cooler to warmer, and green to magenta. */
+  temperature: number
+  tint: number
+  /** -1 to 1, each lifting or lowering one part of the tonal range. */
+  highlights: number
+  shadows: number
+  whites: number
+  blacks: number
+  /** Colour wheels for shadows (lift), midtones (gamma) and highlights (gain): a hue in degrees, how hard it pushes (0 to 1) and a level (-1 to 1). */
+  liftHue: number
+  liftAmount: number
+  liftLevel: number
+  gammaHue: number
+  gammaAmount: number
+  gammaLevel: number
+  gainHue: number
+  gainAmount: number
+  gainLevel: number
+  /** How much of the clip's lookup table is mixed in, 0 to 1. */
+  lutAmount: number
+  /** Strength of film grain, 0 to 1. */
+  grain: number
+  /** Width of a grain in sequence pixels. */
+  grainSize: number
+  /** 0 is soft and clumped, 1 is hard and fine. */
+  grainRoughness: number
+  /** 0 is grey grain, 1 is fully coloured. */
+  grainColor: number
+  /** Blur of everything that isn't a person, 0 (off) to 1. */
+  blur: number
+  /** How gradual the change from sharp to blurred is, 0 to 1. */
+  blurSoftness: number
+  /** -1 tightens the cut-out around people, 1 widens it. */
+  blurShift: number
+  /** How much bright points in the background spread into discs, 0 to 1. */
+  blurBloom: number
+  /** Evens out flickering edges in exports, 0 to 1. */
+  blurSmoothing: number
   fadeIn: number
   fadeOut: number
   /** Length of the cross dissolve from the clip just before this one. */
@@ -36,6 +78,32 @@ export const DEFAULT_PROPS: Readonly<ClipProps> = {
   brightness: 0,
   contrast: 1,
   saturation: 1,
+  exposure: 0,
+  temperature: 0,
+  tint: 0,
+  highlights: 0,
+  shadows: 0,
+  whites: 0,
+  blacks: 0,
+  liftHue: 0,
+  liftAmount: 0,
+  liftLevel: 0,
+  gammaHue: 0,
+  gammaAmount: 0,
+  gammaLevel: 0,
+  gainHue: 0,
+  gainAmount: 0,
+  gainLevel: 0,
+  lutAmount: 1,
+  grain: 0,
+  grainSize: 1.5,
+  grainRoughness: 0.5,
+  grainColor: 0,
+  blur: 0,
+  blurSoftness: 0.3,
+  blurShift: 0,
+  blurBloom: 0.25,
+  blurSmoothing: 0.5,
   fadeIn: 0,
   fadeOut: 0,
   dissolve: 0,
@@ -50,6 +118,32 @@ const LIMITS: Record<keyof ClipProps, [number, number]> = {
   brightness: [-1, 1],
   contrast: [0, 2],
   saturation: [0, 2],
+  exposure: [-4, 4],
+  temperature: [-1, 1],
+  tint: [-1, 1],
+  highlights: [-1, 1],
+  shadows: [-1, 1],
+  whites: [-1, 1],
+  blacks: [-1, 1],
+  liftHue: [0, 360],
+  liftAmount: [0, 1],
+  liftLevel: [-1, 1],
+  gammaHue: [0, 360],
+  gammaAmount: [0, 1],
+  gammaLevel: [-1, 1],
+  gainHue: [0, 360],
+  gainAmount: [0, 1],
+  gainLevel: [-1, 1],
+  lutAmount: [0, 1],
+  grain: [0, 1],
+  grainSize: [0.5, 6],
+  grainRoughness: [0, 1],
+  grainColor: [0, 1],
+  blur: [0, 1],
+  blurSoftness: [0, 1],
+  blurShift: [-1, 1],
+  blurBloom: [0, 1],
+  blurSmoothing: [0, 1],
   fadeIn: [0, Infinity],
   fadeOut: [0, Infinity],
   dissolve: [0, Infinity],
@@ -79,6 +173,10 @@ export interface Clip {
   linkId: string | null
   props: ClipProps
   title?: Title
+  /** A lookup table from the sequence's list, applied to the picture. */
+  lutId?: string
+  curves?: Curves
+  masks?: Mask[]
 }
 
 export interface Track {
@@ -95,6 +193,8 @@ export interface Sequence {
   fps: number
   /** In display order: video tracks from top to bottom, then audio tracks. */
   tracks: Track[]
+  /** Lookup tables imported into this project. */
+  luts?: Lut[]
 }
 
 export interface SourceMedia {
@@ -452,6 +552,84 @@ export function setProps(sequence: Sequence, ids: Iterable<string>, change: Part
     })
   })
   return changed ? next : sequence
+}
+
+/** The settings that make up a clip's look, as opposed to its place, sound and timing. */
+export const GRADE_KEYS = [
+  'exposure', 'temperature', 'tint', 'highlights', 'shadows', 'whites', 'blacks', 'brightness', 'contrast', 'saturation',
+  'liftHue', 'liftAmount', 'liftLevel', 'gammaHue', 'gammaAmount', 'gammaLevel', 'gainHue', 'gainAmount', 'gainLevel',
+  'lutAmount', 'blur', 'blurSoftness', 'blurShift', 'blurBloom', 'blurSmoothing', 'grain', 'grainSize', 'grainRoughness', 'grainColor',
+] as const satisfies readonly (keyof ClipProps)[]
+
+/** Changes video clips. The change returns the same clip if there's nothing to do. */
+function changePictures(sequence: Sequence, ids: Iterable<string>, change: (clip: Clip) => Clip): Sequence {
+  const chosen = new Set(ids)
+  let changed = false
+  const next = mapTracks(sequence, (t) => {
+    if (t.kind !== 'video' || !t.clips.some((c) => chosen.has(c.id))) return t.clips
+    return t.clips.map((c) => {
+      const result = chosen.has(c.id) ? change(c) : c
+      if (result !== c) changed = true
+      return result
+    })
+  })
+  return changed ? next : sequence
+}
+
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+
+/** Sets one curve of some clips. No points, or points that change nothing, removes it. */
+export function setCurve(sequence: Sequence, ids: Iterable<string>, channel: CurveChannel, points: readonly Point[]): Sequence {
+  const curve = cleanCurve(channel, points)
+  return changePictures(sequence, ids, (clip) => {
+    if (same(clip.curves?.[channel], curve)) return clip
+    const curves: Curves = { ...clip.curves, [channel]: curve }
+    if (!curve) delete curves[channel]
+    return { ...clip, curves: Object.keys(curves).length ? curves : undefined }
+  })
+}
+
+/** Replaces the masks of some clips. */
+export function setMasks(sequence: Sequence, ids: Iterable<string>, masks: readonly Mask[]): Sequence {
+  const next = masks.length ? masks.slice(0, MAX_MASKS) : undefined
+  return changePictures(sequence, ids, (clip) => (same(clip.masks, next) ? clip : { ...clip, masks: next }))
+}
+
+/** Gives clips a lookup table, or takes it away. */
+export function setLut(sequence: Sequence, ids: Iterable<string>, lutId: string | undefined): Sequence {
+  const chosen = new Set(ids)
+  let changed = false
+  const next = mapTracks(sequence, (t) => {
+    if (t.kind !== 'video' || !t.clips.some((c) => chosen.has(c.id) && c.lutId !== lutId)) return t.clips
+    changed = true
+    return t.clips.map((c) => (chosen.has(c.id) ? { ...c, lutId } : c))
+  })
+  return changed ? next : sequence
+}
+
+/** Adds an imported table to the project and puts it on clips. */
+export function addLut(sequence: Sequence, lut: Lut, ids: Iterable<string> = []): Sequence {
+  return setLut({ ...sequence, luts: [...(sequence.luts ?? []), lut] }, ids, lut.id)
+}
+
+/** Makes clips look like another one. */
+export function copyGrade(sequence: Sequence, fromId: string, ids: Iterable<string>): Sequence {
+  const from = allClips(sequence).find((c) => c.id === fromId)
+  if (!from) return sequence
+  const chosen = [...ids]
+  const look = Object.fromEntries(GRADE_KEYS.map((key) => [key, from.props[key]]))
+  const graded = setLut(setProps(sequence, chosen, look), chosen, from.lutId)
+  return changePictures(graded, chosen, (c) =>
+    same(c.curves, from.curves) && same(c.masks, from.masks) ? c : { ...c, curves: from.curves, masks: from.masks },
+  )
+}
+
+/** Where a picture lands in a frame: fitted inside it, then scaled and moved. Offsets are scaled with the frame. */
+export function placePicture(frame: { width: number; height: number; scale: number }, picture: { width: number; height: number }, props: ClipProps) {
+  const fit = Math.min(frame.width / picture.width, frame.height / picture.height) * props.scale
+  const w = picture.width * fit
+  const h = picture.height * fit
+  return { x: (frame.width - w) / 2 + props.x * frame.scale, y: (frame.height - h) / 2 + props.y * frame.scale, w, h }
 }
 
 const ratio = (value: number) => Math.min(1, Math.max(0, value))

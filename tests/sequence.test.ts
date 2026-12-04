@@ -1,33 +1,13 @@
+import { bakeCurves, cleanCurve, curveValue, hueValue, wheelColor } from '../src/model/grade'
+import { measure, scopes } from '../src/model/scopes'
+import { lutValues, parseCube } from '../src/model/lut'
 import { describe, expect, it } from 'vitest'
 import { cutRanges, runEdit } from '../src/model/assistantEdits'
 import { exportSize } from '../src/model/export'
 import { commit, createHistory, redo, undo } from '../src/model/history'
 import { parseProject, serializeProject } from '../src/model/project'
 import { parseModels, providerError } from '../src/main/ai/opencode'
-import {
-  type Sequence,
-  type SourceMedia,
-  addMedia,
-  addTitle,
-  addTrack,
-  appendTime,
-  audioSpans,
-  clipEnd,
-  deleteClips,
-  emptySequence,
-  frameCount,
-  gainAt,
-  layersAt,
-  moveClips,
-  rippleDelete,
-  sequenceEnd,
-  setProps,
-  setTitle,
-  snapDelta,
-  splitAt,
-  trimClip,
-  withLinked,
-} from '../src/model/sequence'
+import { type Sequence, type SourceMedia, addMedia, addTitle, addTrack, appendTime, audioSpans, clipEnd, deleteClips, emptySequence, frameCount, gainAt, layersAt, moveClips, rippleDelete, sequenceEnd, setProps, setTitle, snapDelta, splitAt, trimClip, withLinked, addLut, allClips } from '../src/model/sequence'
 
 const S = 1_000_000
 const video: SourceMedia = { id: 'v', kind: 'video', durationUs: 10 * S, width: 1281, height: 720, fps: 25, hasAudio: true }
@@ -332,5 +312,133 @@ describe('history', () => {
     expect(undo(h)).toBe(h)
     expect(redo(h).present).toBe(2)
     expect(commit(h, 9).future).toEqual([])
+  })
+})
+
+describe('grading', () => {
+  const identity = () => {
+    const rows = [0, 1].flatMap((b) => [0, 1].flatMap((g) => [0, 1].map((r) => `${r} ${g} ${b}`)))
+    return parseCube(`TITLE "x"\n# comment\nLUT_3D_SIZE 2\n${rows.join('\n')}\n`, 'Plain')
+  }
+  const timeline = () =>
+    addMedia(emptySequence(), { id: 'v', kind: 'video', durationUs: 10e6, width: 1920, height: 1080, fps: 25, hasAudio: false }, 0).sequence
+  const state = (sequence: Sequence) => ({ sequence, media: [], playheadUs: 0, selection: [] })
+
+  it('reads .cube files and refuses broken ones', () => {
+    const lut = identity()
+    expect([...lutValues(lut)].slice(0, 6)).toEqual([0, 0, 0, 1, 0, 0])
+    expect(() => parseCube('LUT_3D_SIZE 2\n0 0 0', 'short')).toThrow()
+    expect(() => parseCube('LUT_1D_SIZE 2\n0 0 0\n1 1 1', 'flat')).toThrow()
+    expect(() => parseCube('LUT_3D_SIZE 200', 'huge')).toThrow()
+  })
+
+  it('keeps tables and grading in the project file, and fills in older ones', () => {
+    const base = timeline()
+    const [clip] = allClips(base)
+    const graded = setProps(addLut(base, identity(), [clip.id]), [clip.id], { grain: 0.3, exposure: 99 })
+    const loaded = parseProject(serializeProject(graded, [])).sequence
+    expect(allClips(loaded)[0].props).toMatchObject({ grain: 0.3, exposure: 4 })
+    expect(allClips(loaded)[0].lutId).toBe(loaded.luts![0].id)
+    const old = JSON.parse(serializeProject(base, []))
+    delete old.sequence.tracks[1].clips[0].props.grain
+    expect(allClips(parseProject(JSON.stringify(old)).sequence)[0].props.grain).toBe(0)
+    const damaged = JSON.parse(serializeProject(graded, []))
+    damaged.sequence.luts[0].data = 'AAAA'
+    expect(() => parseProject(JSON.stringify(damaged))).toThrow()
+  })
+
+  it('lets the assistant grade, use tables and copy a look', () => {
+    const base = addLut(timeline(), identity())
+    const two = splitAt(base, 5e6)
+    const [a, b] = allClips(two)
+    const graded = runEdit(state(two), 'set_properties', { clip_ids: [a.id], lut: 'plain', grain_size: 2, shadows: 0.2 }).sequence!
+    const seen = runEdit(state(graded), 'get_timeline', {}).reply
+    expect(seen).toContain('"grain_size":2')
+    expect(seen).toContain('"lut":"Plain"')
+    const copied = runEdit(state(graded), 'copy_grade', { from_clip_id: a.id, clip_ids: [b.id] }).sequence!
+    expect(allClips(copied)[1]).toMatchObject({ lutId: base.luts![0].id, props: { grainSize: 2, shadows: 0.2 } })
+    const cleared = runEdit(state(copied), 'set_properties', { clip_ids: [a.id], lut: 'none' }).sequence!
+    expect(allClips(cleared)[0].lutId).toBeUndefined()
+    expect(() => runEdit(state(two), 'set_properties', { clip_ids: [a.id], lut: 'missing' })).toThrow()
+  })
+})
+
+describe('curves, wheels, masks and measurements', () => {
+  const timeline = () =>
+    addMedia(emptySequence(), { id: 'v', kind: 'video', durationUs: 10e6, width: 1920, height: 1080, fps: 25, hasAudio: true }, 0).sequence
+  const state = (sequence: Sequence) => ({ sequence, media: [], playheadUs: 0, selection: [] })
+
+  it('draws smooth curves that stay between their points', () => {
+    const points: [number, number][] = [[0, 0], [0.25, 0.1], [0.75, 0.9], [1, 1]]
+    const values = Array.from({ length: 101 }, (_, i) => curveValue(points, i / 100))
+    expect(values.every((v, i) => i === 0 || v >= values[i - 1])).toBe(true)
+    expect(curveValue(points, 0.25)).toBeCloseTo(0.1)
+    expect(cleanCurve('master', [[1, 1], [0, 0]])).toBeUndefined()
+    expect(cleanCurve('master', [[2, -1], [0, 0]])).toEqual([[0, 0], [1, 0]])
+    expect(hueValue([[0.9, 1], [0.1, 0]].sort((a, b) => a[0] - b[0]) as [number, number][], 0)).toBeCloseTo(0.5)
+    expect([...bakeCurves({}).slice(-4)]).toEqual([1, 1, 1, 1])
+  })
+
+  it('gives wheel colours no brightness of their own', () => {
+    for (const hue of [0, 45, 200, 359]) {
+      const [r, g, b] = wheelColor(hue, 1)
+      expect(0.2126 * r + 0.7152 * g + 0.0722 * b).toBeCloseTo(0)
+    }
+    expect(wheelColor(0, 1)[0]).toBeGreaterThan(0.7)
+  })
+
+  it('lets the assistant set curves and masks, which are saved and copied', () => {
+    const two = splitAt(timeline(), 5e6)
+    const video = two.tracks.filter((t) => t.kind === 'video').flatMap((t) => t.clips)
+    const sound = two.tracks.filter((t) => t.kind === 'audio').flatMap((t) => t.clips)
+    const ids = [video[0].id, sound[0].id]
+    let next = runEdit(state(two), 'set_curve', { clip_ids: ids, channel: 'red', points: [[0, 0.1], [1, 1]] }).sequence!
+    next = runEdit(state(next), 'set_mask', { clip_ids: ids, x: 0.3, exposure: 0.5 }).sequence!
+    next = runEdit(state(next), 'set_mask', { clip_ids: ids, mask: 1, feather: 9 }).sequence!
+    next = runEdit(state(next), 'set_properties', { clip_ids: [video[0].id], gain_hue: 40, gain_amount: 0.2 }).sequence!
+    next = runEdit(state(next), 'copy_grade', { from_clip_id: video[0].id, clip_ids: [video[1].id] }).sequence!
+    const loaded = parseProject(serializeProject(next, [])).sequence
+    for (const clip of loaded.tracks.filter((t) => t.kind === 'video').flatMap((t) => t.clips)) {
+      expect(clip.curves).toEqual({ red: [[0, 0.1], [1, 1]] })
+      expect(clip.masks).toMatchObject([{ x: 0.3, exposure: 0.5, feather: 1 }])
+      expect(clip.props.gainAmount).toBe(0.2)
+    }
+    expect(loaded.tracks.filter((t) => t.kind === 'audio').flatMap((t) => t.clips).every((c) => !c.masks)).toBe(true)
+    expect(runEdit(state(next), 'get_timeline', {}).reply).toContain('"mask":1')
+    const removed = runEdit(state(next), 'set_mask', { clip_ids: [video[0].id], mask: 1, remove: true }).sequence!
+    expect(removed.tracks.flatMap((t) => t.clips).find((c) => c.id === video[0].id)!.masks).toBeUndefined()
+    expect(() => runEdit(state(next), 'set_mask', { clip_ids: ids, mask: 3 })).toThrow()
+    expect(() => runEdit(state(next), 'set_curve', { clip_ids: ids, channel: 'red', points: [['a', 1]] })).toThrow()
+  })
+
+  it('measures levels, clipping, casts and part of a frame', () => {
+    // Left half black, right half a warm light colour.
+    const pixels = new Uint8ClampedArray(4 * 4 * 4)
+    for (let i = 0; i < 16; i++) pixels.set(i % 4 < 2 ? [0, 0, 0, 255] : [255, 204, 153, 255], i * 4)
+    const all = measure(pixels, 4, 4)
+    expect(all.clipped_percent).toEqual({ black: 50, white: 50 })
+    expect(all.brightness.black_point).toBe(0)
+    expect(all.cast.highlights!.r).toBeGreaterThan(0)
+    expect(all.cast.highlights!.b).toBeLessThan(0)
+    expect(measure(pixels, 4, 4, [0.5, 0, 0.5, 1]).clipped_percent.black).toBe(0)
+    const drawn = scopes(pixels, 4, 4, 4)
+    expect(drawn.histogram[0][0]).toBe(8)
+    expect(drawn.waveform[0][255 * 4 + 3]).toBe(4)
+    expect(drawn.vectors.reduce((a, b) => a + b)).toBe(16)
+  })
+})
+
+describe('background blur', () => {
+  it('can be set by the assistant, with areas kept sharp, and is saved', () => {
+    const base = addMedia(emptySequence(), { id: 'v', kind: 'video', durationUs: 10e6, width: 1920, height: 1080, fps: 25, hasAudio: false }, 0).sequence
+    const [clip] = allClips(base)
+    const state = (sequence: Sequence) => ({ sequence, media: [], playheadUs: 0, selection: [] })
+    let next = runEdit(state(base), 'set_properties', { clip_ids: [clip.id], blur: 0.4, blur_shift: -5 }).sequence!
+    next = runEdit(state(next), 'set_mask', { clip_ids: [clip.id], shape: 'rectangle', y: 0.9, keep_sharp: true }).sequence!
+    next = runEdit(state(next), 'set_mask', { clip_ids: [clip.id], mask: 1, feather: 0.1 }).sequence!
+    const [loaded] = allClips(parseProject(serializeProject(next, [])).sequence)
+    expect(loaded.props).toMatchObject({ blur: 0.4, blurShift: -1 })
+    expect(loaded.masks).toMatchObject([{ sharp: true, feather: 0.1 }])
+    expect(runEdit(state(next), 'get_timeline', {}).reply).toContain('"blur_shift":-1')
   })
 })
